@@ -34,6 +34,13 @@ function t(k, p) {
     return s;
 }
 
+// The card of the open chat; a group chat has no single one.
+function stCard() {
+    const c = ctx();
+    if (c.groupId || c.characterId === undefined || c.characterId === null) return null;
+    return (c.characters && c.characters[c.characterId]) || null;
+}
+
 const insetWatchers = [];
 function insets() {
     const top = document.getElementById('top-bar');
@@ -122,7 +129,22 @@ const tavoLike = {
             const c = ctx();
             const id = c.chatId || (c.getCurrentChatId && c.getCurrentChatId());
             if (!id) return null;
-            return { id: String(id), name: String(id), persona: { name: c.name1 || '' }, characters: [{ name: c.name2 || '' }] };
+            const card = stCard();
+            return { id: String(id), name: String(id), persona: { name: c.name1 || '' }, characters: [{ id: (card && card.avatar) || null, name: c.name2 || '' }] };
+        },
+    },
+    character: {
+        get: async () => {
+            const card = stCard();
+            if (!card) return null;
+            const d = card.data || {};
+            return {
+                name: card.name || d.name || '',
+                description: d.description || card.description || '',
+                scenario: d.scenario || card.scenario || '',
+                personality: d.personality || card.personality || '',
+                tags: d.tags || card.tags || [],
+            };
         },
     },
     message: { find: async () => stMessages(ctx().chat) },
@@ -199,6 +221,12 @@ async function vget(name, scope) {
     if (v == null || v === '') return null;
     try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return null; }
 }
+async function readDb() {
+    try {
+        const raw = await tavoLike.file.load('pwr_db.json');
+        return window.PWR.normDb(raw && JSON.parse(raw));
+    } catch { return window.PWR.emptyDb(); }
+}
 async function vset(name, val, scope) { await tavoLike.variable.set(name, val == null ? '' : JSON.stringify(val), scope); }
 
 globalThis.pusyaWardrobeBeforeGenerate = async (chat, contextSize, abort, type) => {
@@ -206,16 +234,27 @@ globalThis.pusyaWardrobeBeforeGenerate = async (chat, contextSize, abort, type) 
     if (!P) return;
     if (type === 'quiet') { setExtensionPrompt(PROMPT_TAG, '', extension_prompt_types.IN_CHAT, 0); return; }
     const s = P.settings(await vget('pwr_settings', 'global'));
+    const worn = await vget('pwr_worn', 'chat');
     const st = { cnt: 0, once: false, last: false };
     if (s.mode !== 'always') {
         st.cnt = (await vget('pwr_cnt', 'chat')) || 0;
         st.once = !!(await vget('pwr_once', 'chat'));
         st.last = !!(await vget('pwr_last', 'chat'));
     }
+    let db = null, input = '';
+    if (s.track) {
+        db = await readDb();
+        const last = [...(chat || [])].reverse().find((m) => m && m.is_user);
+        input = last ? String(last.mes || '') : '';
+    }
     const res = P.compose({
         settings: s,
-        worn: await vget('pwr_worn', 'chat'),
-        marks: s.track ? P.readMarks(stMessages(chat), false, { user: ctx().name1, char: ctx().name2 }) : [],
+        worn,
+        marks: s.track ? P.readMarks(stMessages(chat), false, P.whoNames(worn, { user: ctx().name1, char: ctx().name2 })) : [],
+        db,
+        chatId: String(ctx().chatId || (ctx().getCurrentChatId && ctx().getCurrentChatId()) || ''),
+        input,
+        n: (chat || []).length,
         st,
         repeat: type === 'regenerate' || type === 'swipe' || type === 'continue',
     });
